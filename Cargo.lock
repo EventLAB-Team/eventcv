@@ -3787,8 +3787,10 @@ dependencies = [
  "flate2",
  "icy_sixel 0.7.0",
  "image",
+ "ndarray 0.17.2",
  "ratatui",
  "ratatui-image",
+ "serde_json",
 ]
 
 [[package]]
