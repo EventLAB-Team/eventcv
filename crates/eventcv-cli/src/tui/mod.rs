@@ -8,6 +8,8 @@
 mod draw;
 mod filters;
 mod home;
+#[cfg(feature = "onnx")]
+mod infer;
 mod pixels;
 mod source;
 mod theme;
@@ -73,6 +75,11 @@ pub(crate) struct TuiArgs {
     /// screen refreshes per second (default: 30)
     #[arg(long, value_name = "HZ", default_value_t = 30.0)]
     pub refresh_hz: f64,
+    /// ONNX network to run over the view, or a folder of them for `m` to cycle through (default:
+    /// $EVENTCV_MODELS, else ~/.cache/eventcv/models); graphs come from the export scripts, which
+    /// record what they need
+    #[arg(long, value_name = "PATH")]
+    pub model: Option<std::path::PathBuf>,
 }
 
 /// `eventcv tui …` as its own command line, for the Python package's `eventcv` to hand over to.
@@ -278,6 +285,9 @@ struct App {
     pipeline: Pipeline,
     /// The window being typed in, in milliseconds, after `w`.
     typing: Option<String>,
+    /// Networks run over the events, `m` to switch.
+    #[cfg(feature = "onnx")]
+    models: infer::Models,
 }
 
 impl App {
@@ -314,6 +324,10 @@ impl App {
             (None, Some(serial)) => Self::open_camera(serial.as_deref(), &args.camera_options)?,
             (None, None) => unreachable!("clap requires a path or --camera"),
         };
+        #[cfg(not(feature = "onnx"))]
+        if args.model.is_some() {
+            return Err("--model needs an eventcv built with the `onnx` feature".into());
+        }
         let mut app = Self {
             feed,
             name,
@@ -335,6 +349,8 @@ impl App {
             filters: Filters::default(),
             pipeline: Pipeline::default(),
             typing: None,
+            #[cfg(feature = "onnx")]
+            models: infer::Models::new(args.model.as_deref(), sensor)?,
         };
         app.rebuild_view()?;
         Ok(app)
@@ -390,6 +406,8 @@ impl App {
             Feed::Live(feed) => feed.reset(),
         }
         self.pipeline.reset();
+        #[cfg(feature = "onnx")]
+        self.models.reset();
         Ok(())
     }
 
@@ -417,6 +435,8 @@ impl App {
         let Some(Step { fresh, window }) = step else {
             return Ok(());
         };
+        #[cfg(feature = "onnx")]
+        self.models.feed(&fresh);
         self.stats = Stats::of(&window, self.dt_us);
         if self.history.len() == HISTORY {
             self.history.pop_front();
@@ -430,6 +450,13 @@ impl App {
         };
         match self.view.render(events) {
             Ok(image) => {
+                // The network's latest result, which may trail the events by its own latency.
+                #[cfg(feature = "onnx")]
+                let image = {
+                    let mut image = image;
+                    self.models.decorate(&mut image);
+                    image
+                };
                 self.image = Some(image);
                 self.problem = None;
                 if let Some(pixels) = &mut self.pixels {
@@ -517,6 +544,8 @@ impl App {
                 rebuild = true;
             }
             KeyCode::Char('w') => self.typing = Some(String::new()),
+            #[cfg(feature = "onnx")]
+            KeyCode::Char('m') => self.models.cycle(self.sensor),
             KeyCode::Char('r') => {
                 self.view_index = (self.view_index + 1) % (ReprSpec::NAMES.len() + 1);
                 rebuild = true;

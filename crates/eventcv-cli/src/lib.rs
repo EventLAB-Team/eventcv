@@ -25,6 +25,8 @@ const FEATURES: &[&str] = &[
     "hdf5",
     #[cfg(feature = "camera")]
     "camera",
+    #[cfg(feature = "onnx")]
+    "onnx",
 ];
 
 /// Set by the commands that stop cleanly on `Ctrl+C` (a recording keeps what it captured).

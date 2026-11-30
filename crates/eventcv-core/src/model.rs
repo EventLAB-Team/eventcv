@@ -84,6 +84,18 @@ impl Model {
     /// loaded once and then run per slice, so paying the graph-rewrite cost up front is always the
     /// right trade here.
     pub fn load(path: &str) -> Result<Self, ModelError> {
+        Self::load_with(path, None)
+    }
+
+    /// [`Model::load`], but on Apple platforms the graph is first offered to CoreML (GPU and
+    /// Neural Engine), with compiled models kept under `cache_dir` so later loads skip most of the
+    /// compile. Nodes CoreML cannot take stay on the CPU, as does everything if CoreML declines
+    /// the whole graph; on other platforms this is exactly `load`.
+    pub fn load_accelerated(path: &str, cache_dir: &Path) -> Result<Self, ModelError> {
+        Self::load_with(path, Some(cache_dir))
+    }
+
+    fn load_with(path: &str, cache_dir: Option<&Path>) -> Result<Self, ModelError> {
         // Before the first ort call, because that is where a missing runtime would otherwise
         // abort the process rather than return.
         ensure_runtime()?;
@@ -95,6 +107,22 @@ impl Model {
         let mut builder = builder
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|error| ModelError::Load(error.to_string()))?;
+        #[cfg(target_vendor = "apple")]
+        if let Some(dir) = cache_dir {
+            use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
+            // MLProgram is the format CoreML still develops; `All` lets it pick the Neural Engine,
+            // which measured fastest or equal-fastest on the event models tried.
+            let coreml = CoreML::default()
+                .with_model_format(ModelFormat::MLProgram)
+                .with_compute_units(ComputeUnits::All)
+                .with_model_cache_dir(dir.display())
+                .build();
+            builder = builder
+                .with_execution_providers([coreml])
+                .map_err(|error| ModelError::Load(error.to_string()))?;
+        }
+        #[cfg(not(target_vendor = "apple"))]
+        let _ = cache_dir;
         let session = builder
             .commit_from_file(path)
             .map_err(|error| ModelError::Load(error.to_string()))?;
@@ -131,6 +159,11 @@ impl Model {
     /// What the graph produces.
     pub fn outputs(&self) -> &[Port] {
         &self.outputs
+    }
+
+    /// The value of the graph's custom metadata entry `key` (ONNX `metadata_props`), if any.
+    pub fn metadata(&self, key: &str) -> Option<String> {
+        self.session.metadata().ok()?.custom(key)
     }
 
     /// Runs the graph over a single `f32` input, returning every output as an `f32` array.
