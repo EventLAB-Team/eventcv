@@ -144,8 +144,12 @@ impl App {
             ("w", "type window"),
             ("f", "filters"),
             ("r", "view"),
-            quit,
         ]);
+        #[cfg(feature = "onnx")]
+        if self.models.available() {
+            keys.push(("m", "model"));
+        }
+        keys.push(("q", if self.back { "back" } else { "quit" }));
         key_hints(&self.theme, &keys)
     }
 
@@ -298,7 +302,7 @@ impl App {
             Some(text) => format!("{text}▏ ms"),
             None => format!("{} ms · {}", self.dt_ms(), self.view_name()),
         };
-        let lines = match &self.feed {
+        let mut lines = match &self.feed {
             Feed::File(feed) => {
                 let playback = &feed.playback;
                 let share = match playback.duration_us {
@@ -353,7 +357,45 @@ impl App {
                 lines
             }
         };
-        frame.render_widget(Paragraph::new(lines), inner);
+        lines.extend(self.model_lines(width));
+        // Wrapped for a model's failure message; every other line is already cut to the width.
+        frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    }
+
+    /// The running network: what it is, how long a pass takes, and what it found.
+    #[cfg(feature = "onnx")]
+    fn model_lines(&self, width: u16) -> Vec<Line<'static>> {
+        use super::infer::State;
+        let theme = &self.theme;
+        let Some(running) = &self.models.running else {
+            return Vec::new();
+        };
+        let mut lines = vec![Line::default()];
+        // Exported names run long (`rec_dav2_distillation_dsec`): under the label when they don't fit.
+        if running.name.chars().count() + "model ".len() <= usize::from(width) {
+            lines.push(row(theme, "model", running.name.clone(), width));
+        } else {
+            lines.push(Line::styled("model", theme.label()));
+            lines.push(Line::styled(running.name.clone(), theme.value()));
+        }
+        match (&running.state, &running.output) {
+            (State::Failed(message), _) => {
+                lines.push(Line::styled(message.clone(), theme.alarm(1)));
+            }
+            (State::Loading, _) => lines.push(row(theme, "status", "loading…".into(), width)),
+            (State::Running, None) => lines.push(row(theme, "status", "waiting".into(), width)),
+            (State::Running, Some(output)) => {
+                let latency = format!("{:.0} ms", output.latency.as_secs_f64() * 1e3);
+                lines.push(row(theme, "pass", latency, width));
+                lines.push(Line::styled(output.found.summary(), theme.value()));
+            }
+        }
+        lines
+    }
+
+    #[cfg(not(feature = "onnx"))]
+    fn model_lines(&self, _: u16) -> Vec<Line<'static>> {
+        Vec::new()
     }
 
     fn draw_graph(&self, frame: &mut Frame, area: Rect) {

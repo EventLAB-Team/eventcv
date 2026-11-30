@@ -82,6 +82,7 @@ ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, fea
     "ndarray",          # take/return ndarray tensors, which representations already are
     "load-dynamic",     # dlopen libonnxruntime on first use; nothing linked, nothing downloaded
     "api-17",           # lowest API level this code compiles against, so any ORT >= 1.17 loads
+    "coreml",           # option builders only; registered by name at run time, so nothing links
 ] }
 # Opens the runtime ourselves before handing over to ort, so "no ONNX Runtime here", "that file is
 # not ONNX Runtime" and "that ONNX Runtime is too old" are three different messages instead of one
