@@ -85,6 +85,11 @@ jobs:
             Once all required checks pass, merge this PR
             to approve the release.
 
+            After merge, *Publish Python Package* uploads to PyPI and then its
+            **Read the Docs** job builds the docs from that wheel and rebuilds
+            `latest` + `stable` on RTD. It cannot run on this PR (the wheel is
+            not on PyPI yet) — check it went green after the release.
+
       - name: Release proposal summary
         if: steps.pr.outputs.pull-request-url != ''
         env:

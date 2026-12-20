@@ -358,6 +358,28 @@ jobs:
           path: dist
       - uses: pypa/gh-action-pypi-publish@release/v1
 
+  docs:
+    name: Read the Docs (published wheel)
+    runs-on: ubuntu-latest
+    # RTD installs eventcv from PyPI rather than compiling it, so this has to follow `publish`;
+    # it cannot run beside the release-PR checks before merge. It first reproduces RTD's build
+    # here (same install commands, same wrapping), then has RTD rebuild latest + stable — the
+    # builds RTD made on the merge push documented the previous wheel — and fails if either does.
+    needs: [publish]
+    if: github.event_name == 'release'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13" # matches .readthedocs.yaml
+      - run: python -m pip install pyyaml
+      - name: Reproduce the RTD build from the PyPI wheel
+        run: python scripts/rtd.py build
+      - name: Rebuild latest + stable on Read the Docs
+        env:
+          RTD_TOKEN: ${{ secrets.RTD_TOKEN }}
+        run: python scripts/rtd.py publish
+
 
   release-checks:
     name: Release package checks
