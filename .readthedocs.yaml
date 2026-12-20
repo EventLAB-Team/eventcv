@@ -13,14 +13,8 @@ build:
   jobs:
     install:
       - python -m pip install --upgrade pip
-      # A release reaches RTD (merge to main, then the tag) before its wheels reach PyPI, so fall
-      # back to the newest published wheel rather than fail. `--only-binary` keeps pip from ever
-      # picking the sdist and compiling. The page title shows the version actually documented.
-      - >-
-        V=$(python -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])');
-        python -m pip install --only-binary=eventcv "eventcv==$V"
-        || { echo "WARNING: eventcv $V is not on PyPI yet; documenting the newest published wheel"; python -m pip install --only-binary=eventcv eventcv; }
-      - python -m pip install -r docs/requirements.txt
+      # Keep job commands free of quotes: RTD re-splits them, so the logic lives in a script.
+      - sh docs/rtd_install.sh
 
 sphinx:
   configuration: docs/conf.py
