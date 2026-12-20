@@ -31,7 +31,7 @@ In Python, `cameras` and `record` are {func}`~eventcv.list_cameras` and {func}`~
 
 ```console
 $ eventcv --version
-eventcv 1.0.14 (hdf5, camera, onnx, gpu, nn)
+eventcv 1.0.15 (hdf5, camera, onnx, gpu, nn)
 Python 3.12.10 on macOS-14.8.3-arm64-arm-64bit
 ```
 
