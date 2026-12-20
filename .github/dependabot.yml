@@ -14,6 +14,11 @@ updates:
     directory: "/"
     patterns: ["*"]
     multi-ecosystem-group: "weekly-dependencies"
+    ignore:
+      # wgpu must match the version egui-wgpu and burn's cubecl-wgpu link, or two copies get
+      # linked and their types don't unify. Bump it by hand once both support the new major.
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
 
   # Python package and documentation dependencies
   - package-ecosystem: "pip"
