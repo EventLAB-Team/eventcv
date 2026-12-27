@@ -1062,381 +1062,6 @@ pub fn read_aedat4(path: impl AsRef<Path>, options: &LoadOptions) -> Result<Even
     source.slice_index(0, limit)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The same 64x48 DAVIS recording written by iniVation's own DV under each compression it
-    /// offers, so these tests check this reader against the format's reference implementation
-    /// rather than against itself.
-    const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/test/sample.aedat4");
-    const SAMPLE_ZSTD: &str = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../data/test/sample_zstd.aedat4"
-    );
-
-    fn sample() -> Aedat4SliceSource {
-        open_aedat4_slice(SAMPLE, &LoadOptions::default()).unwrap()
-    }
-
-    #[test]
-    fn reads_a_recording_written_by_dv() {
-        let source = sample();
-        assert_eq!(source.sensor_size(), (64, 48)); // from the header's infoNode
-        assert_eq!(source.n_events(), 64);
-        assert_eq!(source.time_span(), (1_000_000, 1_063_000));
-
-        let stream = source.slice_index(0, source.n_events()).unwrap();
-        assert_eq!(
-            (
-                stream.xs()[0],
-                stream.ys()[0],
-                stream.ts()[0],
-                stream.ps()[0]
-            ),
-            (0, 0, 1_000_000, false)
-        );
-        assert_eq!(
-            (
-                stream.xs()[63],
-                stream.ys()[63],
-                stream.ts()[63],
-                stream.ps()[63]
-            ),
-            (63, 45, 1_063_000, true)
-        );
-    }
-
-    #[test]
-    fn slices_agree_with_a_whole_file_read() {
-        let source = sample();
-        let whole = source.slice_index(0, source.n_events()).unwrap();
-        let head = source.slice_index(0, 10).unwrap();
-        assert_eq!(head.ts(), &whole.ts()[..10]);
-        let window = source.slice_time(1_010_000, 1_015_000).unwrap();
-        assert_eq!(
-            window.ts(),
-            &[1_010_000, 1_011_000, 1_012_000, 1_013_000, 1_014_000]
-        );
-    }
-
-    #[test]
-    fn frames_and_imu_come_back_beside_the_events() {
-        let source = sample();
-        let frames = source.frames(0, i64::MAX).unwrap();
-        assert_eq!(frames.len(), 2);
-        assert_eq!(frames[0].0, 1_000_000);
-        assert_eq!(frames[0].1.shape(), (1, 48, 64));
-        let EventFrameData::U8(pixels) = frames[0].1.data() else {
-            panic!("an 8-bit APS frame");
-        };
-        // The fixture's image is `(index + 5k) % 251`, so its corners pin the row order down.
-        assert_eq!((pixels[0], pixels[pixels.len() - 1]), (0, 59));
-
-        let samples = source.imu(0, i64::MAX).unwrap();
-        assert_eq!(samples.len(), 8);
-        assert_eq!(samples[0].t_us, 1_000_000);
-        // The fixture records -1 g on Y and no rotation; the schema is g and °/s, this is SI.
-        assert!((samples[0].linear_acceleration[1] + STANDARD_GRAVITY).abs() < 1e-6);
-        assert_eq!(samples[0].angular_velocity, [0.0; 3]);
-
-        // Windows apply to the auxiliary streams too.
-        assert_eq!(source.frames(1_020_000, i64::MAX).unwrap().len(), 1);
-        assert_eq!(source.imu(0, 1_010_000).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn compression_does_not_change_what_is_read() {
-        // Same recording, written twice — once LZ4, once Zstd. Both decoders have to produce
-        // the same bytes, which is what makes the compression an implementation detail.
-        let lz4 = sample();
-        let zstd = open_aedat4_slice(SAMPLE_ZSTD, &LoadOptions::default()).unwrap();
-        assert_eq!(zstd.sensor_size(), lz4.sensor_size());
-        assert_eq!(zstd.n_events(), lz4.n_events());
-        assert_eq!(zstd.time_span(), lz4.time_span());
-
-        let (a, b) = (
-            lz4.slice_index(0, lz4.n_events()).unwrap(),
-            zstd.slice_index(0, zstd.n_events()).unwrap(),
-        );
-        assert_eq!(
-            (a.xs(), a.ys(), a.ts(), a.ps()),
-            (b.xs(), b.ys(), b.ts(), b.ps())
-        );
-        assert_eq!(
-            lz4.frames(0, i64::MAX).unwrap()[0].1.data(),
-            zstd.frames(0, i64::MAX).unwrap()[0].1.data()
-        );
-        assert_eq!(
-            lz4.imu(0, i64::MAX).unwrap(),
-            zstd.imu(0, i64::MAX).unwrap()
-        );
-    }
-
-    /// Builds a minimal uncompressed AEDAT 4 file: an `IOHeader` naming one event stream, then
-    /// `events` in a single packet. `data_table` puts a `dataTablePosition` in the header;
-    /// without one the reader has to walk the packets instead.
-    fn minimal_file(events: &[(i64, i16, i16, bool)]) -> Vec<u8> {
-        minimal_file_packets(&[events.to_vec()])
-    }
-
-    #[test]
-    fn a_multi_packet_file_decodes_the_same_in_parallel_as_in_sequence() {
-        // `slice_index` fans out above `PARALLEL_PACKET_THRESHOLD` packets, where workers write
-        // into disjoint slices of the final columns. Every other fixture here is a single packet,
-        // so without this the wide path is never executed by `cargo test`. (It needs a rayon pool
-        // of more than one thread to take that branch; under `RAYON_NUM_THREADS=1` this still
-        // passes, just against the sequential path.)
-        let packets: Vec<Vec<(i64, i16, i16, bool)>> = (0..PARALLEL_PACKET_THRESHOLD + 4)
-            .map(|packet| {
-                (0..5)
-                    .map(|index| {
-                        let n = (packet * 5 + index) as i64;
-                        (1_000 + n, (n % 8) as i16, (n % 4) as i16, n % 2 == 0)
-                    })
-                    .collect()
-            })
-            .collect();
-        let total: usize = packets.iter().map(Vec::len).sum();
-        let path = write_temporary(&minimal_file_packets(&packets), "multi_packet");
-        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
-        assert_eq!(source.n_events(), total);
-
-        let whole = source.slice_index(0, total).unwrap();
-        assert_eq!(whole.len(), total, "no event may be lost across packets");
-        // The events were generated in stream order, so the columns must come back in it.
-        let expected: Vec<(i64, u16, u16, bool)> = packets
-            .iter()
-            .flatten()
-            .map(|&(t, x, y, p)| (t, x as u16, y as u16, p))
-            .collect();
-        for (index, &(t, x, y, p)) in expected.iter().enumerate() {
-            assert_eq!(
-                (
-                    whole.ts()[index],
-                    whole.xs()[index],
-                    whole.ys()[index],
-                    whole.ps()[index]
-                ),
-                (t, x, y, p),
-                "event {index}"
-            );
-        }
-
-        // A sub-range that starts and ends inside a packet exercises the partial first/last packet
-        // bookkeeping the wide path sets up.
-        let part = source.slice_index(7, total - 3).unwrap();
-        assert_eq!(part.len(), total - 10);
-        assert_eq!(part.ts()[0], expected[7].0);
-        assert_eq!(part.xs()[0], expected[7].1);
-        assert_eq!(*part.ts().last().unwrap(), expected[total - 4].0);
-        std::fs::remove_file(path).ok();
-    }
-
-    #[test]
-    fn off_sensor_events_are_dropped_without_disturbing_the_rest() {
-        // The wide path sizes its output from the packet index, which counts every element; an
-        // event outside the 8x4 sensor is then dropped and leaves a hole that has to be closed.
-        // Every packet here loses one, so the compaction runs for all of them at once.
-        let packets: Vec<Vec<(i64, i16, i16, bool)>> = (0..PARALLEL_PACKET_THRESHOLD + 4)
-            .map(|packet| {
-                let base = (packet * 3) as i64;
-                vec![
-                    (1_000 + base, (packet % 8) as i16, 1, true),
-                    (1_001 + base, 100, 1, false), // x past the 8-wide sensor
-                    (1_002 + base, (packet % 8) as i16, 2, false),
-                ]
-            })
-            .collect();
-        let indexed: usize = packets.iter().map(Vec::len).sum();
-        let path = write_temporary(&minimal_file_packets(&packets), "multi_packet_dropped");
-        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
-        assert_eq!(source.n_events(), indexed, "the index counts every element");
-
-        let whole = source.slice_index(0, indexed).unwrap();
-        let expected: Vec<(i64, u16, u16)> = packets
-            .iter()
-            .flatten()
-            .filter(|&&(_, x, _, _)| x < 8)
-            .map(|&(t, x, y, _)| (t, x as u16, y as u16))
-            .collect();
-        assert_eq!(whole.len(), expected.len(), "two survivors a packet");
-        for (index, &(t, x, y)) in expected.iter().enumerate() {
-            assert_eq!(
-                (whole.ts()[index], whole.xs()[index], whole.ys()[index]),
-                (t, x, y),
-                "event {index} after compaction"
-            );
-        }
-        assert!(
-            whole.ts().windows(2).all(|w| w[0] <= w[1]),
-            "compaction must not reorder"
-        );
-        std::fs::remove_file(path).ok();
-    }
-
-    /// The same synthetic recording, split across several packets — the shape `slice_index` decodes
-    /// in parallel, which a single-packet fixture can never reach.
-    fn minimal_file_packets(packets: &[Vec<(i64, i16, i16, bool)>]) -> Vec<u8> {
-        let info = "<node name=\"0\" path=\"/outInfo/0/\">\
-                    <attr key=\"typeIdentifier\" type=\"string\">EVTS</attr>\
-                    <node name=\"info\"><attr key=\"sizeX\" type=\"int\">8</attr>\
-                    <attr key=\"sizeY\" type=\"int\">4</attr></node></node>";
-
-        // IOHeader: root offset, vtable, table, then the string it points at.
-        let mut header = Vec::new();
-        header.extend_from_slice(&14u32.to_le_bytes()); // root table at 14
-        header.extend_from_slice(&10u16.to_le_bytes()); // vtable spans slots 4, 6 and 8
-        header.extend_from_slice(&20u16.to_le_bytes()); // table length
-        for offset in [4u16, 8, 16] {
-            header.extend_from_slice(&offset.to_le_bytes());
-        }
-        header.extend_from_slice(&10i32.to_le_bytes()); // soffset: table 14 - vtable 4
-        header.extend_from_slice(&0i32.to_le_bytes()); // compression NONE
-        header.extend_from_slice(&(-1i64).to_le_bytes()); // no data table: force the walk
-        header.extend_from_slice(&4u32.to_le_bytes()); // infoNode is the next thing written
-        header.extend_from_slice(&(info.len() as u32).to_le_bytes());
-        header.extend_from_slice(info.as_bytes());
-        header.push(0); // strings are null-terminated
-
-        // EventPacket: size prefix, root offset, vtable, table, then the element vector.
-        let build = |events: &[(i64, i16, i16, bool)]| {
-            let mut packet = Vec::new();
-            packet.extend_from_slice(&10u32.to_le_bytes()); // root table at 14, relative to 4
-            packet.extend_from_slice(&6u16.to_le_bytes()); // vtable spans slot 4 only
-            packet.extend_from_slice(&8u16.to_le_bytes()); // table length
-            packet.extend_from_slice(&4u16.to_le_bytes()); // elements at table + 4
-            packet.extend_from_slice(&6i32.to_le_bytes()); // soffset: table 14 - vtable 8
-            packet.extend_from_slice(&4u32.to_le_bytes()); // the vector is the next thing written
-            packet.extend_from_slice(&(events.len() as u32).to_le_bytes());
-            for &(t, x, y, polarity) in events {
-                packet.extend_from_slice(&t.to_le_bytes());
-                packet.extend_from_slice(&x.to_le_bytes());
-                packet.extend_from_slice(&y.to_le_bytes());
-                packet.push(polarity as u8);
-                packet.extend_from_slice(&[0; 3]); // struct padding to the 8-byte alignment
-            }
-            packet
-        };
-
-        let mut file = MAGIC.to_vec();
-        file.extend_from_slice(&(header.len() as u32).to_le_bytes());
-        file.extend_from_slice(&header);
-        // Each packet: an 8-byte `PacketHeader`, then the size-prefixed FlatBuffer body.
-        for events in packets {
-            let packet = build(events);
-            file.extend_from_slice(&0i32.to_le_bytes()); // stream id
-            file.extend_from_slice(&((packet.len() + 4) as i32).to_le_bytes()); // body size
-            file.extend_from_slice(&(packet.len() as u32).to_le_bytes()); // FlatBuffer size prefix
-            file.extend_from_slice(&packet);
-        }
-        file
-    }
-
-    fn write_temporary(data: &[u8], tag: &str) -> PathBuf {
-        use std::io::Write;
-        let path = std::env::temp_dir().join(format!(
-            "eventcv_aedat4_{}_{tag}.aedat4",
-            std::process::id()
-        ));
-        File::create(&path).unwrap().write_all(data).unwrap();
-        path
-    }
-
-    #[test]
-    fn a_file_without_a_data_table_is_indexed_by_walking_its_packets() {
-        let events = [
-            (10i64, 1i16, 2i16, true),
-            (20, 3, 0, false),
-            (30, 7, 3, true),
-        ];
-        let path = write_temporary(&minimal_file(&events), "walk");
-        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
-
-        assert_eq!(source.sensor_size(), (8, 4));
-        assert_eq!(source.n_events(), 3);
-        assert_eq!(source.time_span(), (10, 30));
-        let stream = source.slice_index(0, 3).unwrap();
-        assert_eq!(stream.ts(), &[10, 20, 30]);
-        assert_eq!(stream.xs(), &[1, 3, 7]);
-        assert_eq!(stream.ps(), &[true, false, true]);
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn a_truncated_file_errors_rather_than_reading_past_its_end() {
-        let full = minimal_file(&[(10, 1, 2, true), (20, 3, 0, false)]);
-        // Every prefix must fail cleanly — the point is that none of them panics.
-        for cut in [
-            4,
-            MAGIC.len(),
-            MAGIC.len() + 8,
-            full.len() - 40,
-            full.len() - 8,
-        ] {
-            let path = write_temporary(&full[..cut], "cut");
-            match open_aedat4_slice(&path, &LoadOptions::default()) {
-                Err(_) => {}
-                Ok(source) => {
-                    // A prefix that still parses must at least not invent events.
-                    let _ = source.slice_index(0, source.n_events()).unwrap();
-                }
-            }
-            std::fs::remove_file(&path).ok();
-        }
-    }
-
-    #[test]
-    fn a_file_that_is_not_aedat4_is_a_format_error() {
-        let path = write_temporary(b"#!AER-DAT2.0\r\nrubbish", "wrong");
-        match open_aedat4_slice(&path, &LoadOptions::default()) {
-            Err(IoError::Format(message)) => assert!(message.contains("AEDAT 4")),
-            other => panic!("expected a format error, got {:?}", other.map(|_| ())),
-        }
-        std::fs::remove_file(&path).ok();
-    }
-
-    #[test]
-    fn the_header_xml_is_scanned_for_stream_types_and_resolution() {
-        let info = "<node name=\"outInfo\"><node name=\"0\">\
-                    <attr key=\"typeIdentifier\" type=\"string\">EVTS</attr>\
-                    <node name=\"info\"><attr key=\"sizeX\" type=\"int\">640</attr>\
-                    <attr key=\"sizeY\" type=\"int\">480</attr></node></node>\
-                    <node name=\"1\"><attr key=\"typeIdentifier\" type=\"string\">FRME</attr></node>\
-                    <node name=\"2\"><attr key=\"typeIdentifier\" type=\"string\">TRIG</attr></node>\
-                    </node>";
-        let streams = parse_streams(info);
-        assert_eq!(streams.len(), 3); // `outInfo` and `info` are not stream nodes
-        assert_eq!(streams[0].id, 0);
-        assert_eq!(streams[0].kind, Kind::Events);
-        assert_eq!(streams[0].size, Some((640, 480)));
-        assert_eq!(streams[1].kind, Kind::Frames);
-        assert_eq!(streams[1].size, None);
-        assert_eq!(streams[2].kind, Kind::Other); // triggers are read past, not decoded
-    }
-
-    #[test]
-    fn unknown_compression_is_rejected_by_name() {
-        assert_eq!(Compression::from_header(0).unwrap(), Compression::None);
-        assert_eq!(Compression::from_header(2).unwrap(), Compression::Lz4);
-        assert_eq!(Compression::from_header(4).unwrap(), Compression::Zstd);
-        match Compression::from_header(9) {
-            Err(IoError::Unsupported(message)) => assert!(message.contains("compression")),
-            other => panic!("expected an unsupported-compression error, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn table_reads_are_bounds_checked() {
-        // A root offset past the end, a vtable past the end, and a vector claiming more
-        // elements than the buffer holds: all `None`, none a panic.
-        assert!(Table::root(&[0xFF, 0xFF, 0xFF, 0x7F]).is_none());
-        let table = Table::root(&[4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F]).unwrap();
-        assert!(table.field(slot::ELEMENTS).is_none());
-        assert_eq!(table.i64(slot::ELEMENTS, -7), -7); // absent field falls back to the default
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Writing
 // ---------------------------------------------------------------------------------------------
@@ -1811,5 +1436,380 @@ impl super::EventSink for Aedat4EventSink {
         self.file.seek(SeekFrom::Start(field))?;
         self.file.write_all(&(position as i64).to_le_bytes())?;
         self.file.flush().map_err(IoError::Io)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The same 64x48 DAVIS recording written by iniVation's own DV under each compression it
+    /// offers, so these tests check this reader against the format's reference implementation
+    /// rather than against itself.
+    const SAMPLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../data/test/sample.aedat4");
+    const SAMPLE_ZSTD: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data/test/sample_zstd.aedat4"
+    );
+
+    fn sample() -> Aedat4SliceSource {
+        open_aedat4_slice(SAMPLE, &LoadOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn reads_a_recording_written_by_dv() {
+        let source = sample();
+        assert_eq!(source.sensor_size(), (64, 48)); // from the header's infoNode
+        assert_eq!(source.n_events(), 64);
+        assert_eq!(source.time_span(), (1_000_000, 1_063_000));
+
+        let stream = source.slice_index(0, source.n_events()).unwrap();
+        assert_eq!(
+            (
+                stream.xs()[0],
+                stream.ys()[0],
+                stream.ts()[0],
+                stream.ps()[0]
+            ),
+            (0, 0, 1_000_000, false)
+        );
+        assert_eq!(
+            (
+                stream.xs()[63],
+                stream.ys()[63],
+                stream.ts()[63],
+                stream.ps()[63]
+            ),
+            (63, 45, 1_063_000, true)
+        );
+    }
+
+    #[test]
+    fn slices_agree_with_a_whole_file_read() {
+        let source = sample();
+        let whole = source.slice_index(0, source.n_events()).unwrap();
+        let head = source.slice_index(0, 10).unwrap();
+        assert_eq!(head.ts(), &whole.ts()[..10]);
+        let window = source.slice_time(1_010_000, 1_015_000).unwrap();
+        assert_eq!(
+            window.ts(),
+            &[1_010_000, 1_011_000, 1_012_000, 1_013_000, 1_014_000]
+        );
+    }
+
+    #[test]
+    fn frames_and_imu_come_back_beside_the_events() {
+        let source = sample();
+        let frames = source.frames(0, i64::MAX).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].0, 1_000_000);
+        assert_eq!(frames[0].1.shape(), (1, 48, 64));
+        let EventFrameData::U8(pixels) = frames[0].1.data() else {
+            panic!("an 8-bit APS frame");
+        };
+        // The fixture's image is `(index + 5k) % 251`, so its corners pin the row order down.
+        assert_eq!((pixels[0], pixels[pixels.len() - 1]), (0, 59));
+
+        let samples = source.imu(0, i64::MAX).unwrap();
+        assert_eq!(samples.len(), 8);
+        assert_eq!(samples[0].t_us, 1_000_000);
+        // The fixture records -1 g on Y and no rotation; the schema is g and °/s, this is SI.
+        assert!((samples[0].linear_acceleration[1] + STANDARD_GRAVITY).abs() < 1e-6);
+        assert_eq!(samples[0].angular_velocity, [0.0; 3]);
+
+        // Windows apply to the auxiliary streams too.
+        assert_eq!(source.frames(1_020_000, i64::MAX).unwrap().len(), 1);
+        assert_eq!(source.imu(0, 1_010_000).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn compression_does_not_change_what_is_read() {
+        // Same recording, written twice — once LZ4, once Zstd. Both decoders have to produce
+        // the same bytes, which is what makes the compression an implementation detail.
+        let lz4 = sample();
+        let zstd = open_aedat4_slice(SAMPLE_ZSTD, &LoadOptions::default()).unwrap();
+        assert_eq!(zstd.sensor_size(), lz4.sensor_size());
+        assert_eq!(zstd.n_events(), lz4.n_events());
+        assert_eq!(zstd.time_span(), lz4.time_span());
+
+        let (a, b) = (
+            lz4.slice_index(0, lz4.n_events()).unwrap(),
+            zstd.slice_index(0, zstd.n_events()).unwrap(),
+        );
+        assert_eq!(
+            (a.xs(), a.ys(), a.ts(), a.ps()),
+            (b.xs(), b.ys(), b.ts(), b.ps())
+        );
+        assert_eq!(
+            lz4.frames(0, i64::MAX).unwrap()[0].1.data(),
+            zstd.frames(0, i64::MAX).unwrap()[0].1.data()
+        );
+        assert_eq!(
+            lz4.imu(0, i64::MAX).unwrap(),
+            zstd.imu(0, i64::MAX).unwrap()
+        );
+    }
+
+    /// Builds a minimal uncompressed AEDAT 4 file: an `IOHeader` naming one event stream, then
+    /// `events` in a single packet. `data_table` puts a `dataTablePosition` in the header;
+    /// without one the reader has to walk the packets instead.
+    fn minimal_file(events: &[(i64, i16, i16, bool)]) -> Vec<u8> {
+        minimal_file_packets(&[events.to_vec()])
+    }
+
+    #[test]
+    fn a_multi_packet_file_decodes_the_same_in_parallel_as_in_sequence() {
+        // `slice_index` fans out above `PARALLEL_PACKET_THRESHOLD` packets, where workers write
+        // into disjoint slices of the final columns. Every other fixture here is a single packet,
+        // so without this the wide path is never executed by `cargo test`. (It needs a rayon pool
+        // of more than one thread to take that branch; under `RAYON_NUM_THREADS=1` this still
+        // passes, just against the sequential path.)
+        let packets: Vec<Vec<(i64, i16, i16, bool)>> = (0..PARALLEL_PACKET_THRESHOLD + 4)
+            .map(|packet| {
+                (0..5)
+                    .map(|index| {
+                        let n = (packet * 5 + index) as i64;
+                        (1_000 + n, (n % 8) as i16, (n % 4) as i16, n % 2 == 0)
+                    })
+                    .collect()
+            })
+            .collect();
+        let total: usize = packets.iter().map(Vec::len).sum();
+        let path = write_temporary(&minimal_file_packets(&packets), "multi_packet");
+        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
+        assert_eq!(source.n_events(), total);
+
+        let whole = source.slice_index(0, total).unwrap();
+        assert_eq!(whole.len(), total, "no event may be lost across packets");
+        // The events were generated in stream order, so the columns must come back in it.
+        let expected: Vec<(i64, u16, u16, bool)> = packets
+            .iter()
+            .flatten()
+            .map(|&(t, x, y, p)| (t, x as u16, y as u16, p))
+            .collect();
+        for (index, &(t, x, y, p)) in expected.iter().enumerate() {
+            assert_eq!(
+                (
+                    whole.ts()[index],
+                    whole.xs()[index],
+                    whole.ys()[index],
+                    whole.ps()[index]
+                ),
+                (t, x, y, p),
+                "event {index}"
+            );
+        }
+
+        // A sub-range that starts and ends inside a packet exercises the partial first/last packet
+        // bookkeeping the wide path sets up.
+        let part = source.slice_index(7, total - 3).unwrap();
+        assert_eq!(part.len(), total - 10);
+        assert_eq!(part.ts()[0], expected[7].0);
+        assert_eq!(part.xs()[0], expected[7].1);
+        assert_eq!(*part.ts().last().unwrap(), expected[total - 4].0);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[test]
+    fn off_sensor_events_are_dropped_without_disturbing_the_rest() {
+        // The wide path sizes its output from the packet index, which counts every element; an
+        // event outside the 8x4 sensor is then dropped and leaves a hole that has to be closed.
+        // Every packet here loses one, so the compaction runs for all of them at once.
+        let packets: Vec<Vec<(i64, i16, i16, bool)>> = (0..PARALLEL_PACKET_THRESHOLD + 4)
+            .map(|packet| {
+                let base = (packet * 3) as i64;
+                vec![
+                    (1_000 + base, (packet % 8) as i16, 1, true),
+                    (1_001 + base, 100, 1, false), // x past the 8-wide sensor
+                    (1_002 + base, (packet % 8) as i16, 2, false),
+                ]
+            })
+            .collect();
+        let indexed: usize = packets.iter().map(Vec::len).sum();
+        let path = write_temporary(&minimal_file_packets(&packets), "multi_packet_dropped");
+        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
+        assert_eq!(source.n_events(), indexed, "the index counts every element");
+
+        let whole = source.slice_index(0, indexed).unwrap();
+        let expected: Vec<(i64, u16, u16)> = packets
+            .iter()
+            .flatten()
+            .filter(|&&(_, x, _, _)| x < 8)
+            .map(|&(t, x, y, _)| (t, x as u16, y as u16))
+            .collect();
+        assert_eq!(whole.len(), expected.len(), "two survivors a packet");
+        for (index, &(t, x, y)) in expected.iter().enumerate() {
+            assert_eq!(
+                (whole.ts()[index], whole.xs()[index], whole.ys()[index]),
+                (t, x, y),
+                "event {index} after compaction"
+            );
+        }
+        assert!(
+            whole.ts().windows(2).all(|w| w[0] <= w[1]),
+            "compaction must not reorder"
+        );
+        std::fs::remove_file(path).ok();
+    }
+
+    /// The same synthetic recording, split across several packets — the shape `slice_index` decodes
+    /// in parallel, which a single-packet fixture can never reach.
+    fn minimal_file_packets(packets: &[Vec<(i64, i16, i16, bool)>]) -> Vec<u8> {
+        let info = "<node name=\"0\" path=\"/outInfo/0/\">\
+                    <attr key=\"typeIdentifier\" type=\"string\">EVTS</attr>\
+                    <node name=\"info\"><attr key=\"sizeX\" type=\"int\">8</attr>\
+                    <attr key=\"sizeY\" type=\"int\">4</attr></node></node>";
+
+        // IOHeader: root offset, vtable, table, then the string it points at.
+        let mut header = Vec::new();
+        header.extend_from_slice(&14u32.to_le_bytes()); // root table at 14
+        header.extend_from_slice(&10u16.to_le_bytes()); // vtable spans slots 4, 6 and 8
+        header.extend_from_slice(&20u16.to_le_bytes()); // table length
+        for offset in [4u16, 8, 16] {
+            header.extend_from_slice(&offset.to_le_bytes());
+        }
+        header.extend_from_slice(&10i32.to_le_bytes()); // soffset: table 14 - vtable 4
+        header.extend_from_slice(&0i32.to_le_bytes()); // compression NONE
+        header.extend_from_slice(&(-1i64).to_le_bytes()); // no data table: force the walk
+        header.extend_from_slice(&4u32.to_le_bytes()); // infoNode is the next thing written
+        header.extend_from_slice(&(info.len() as u32).to_le_bytes());
+        header.extend_from_slice(info.as_bytes());
+        header.push(0); // strings are null-terminated
+
+        // EventPacket: size prefix, root offset, vtable, table, then the element vector.
+        let build = |events: &[(i64, i16, i16, bool)]| {
+            let mut packet = Vec::new();
+            packet.extend_from_slice(&10u32.to_le_bytes()); // root table at 14, relative to 4
+            packet.extend_from_slice(&6u16.to_le_bytes()); // vtable spans slot 4 only
+            packet.extend_from_slice(&8u16.to_le_bytes()); // table length
+            packet.extend_from_slice(&4u16.to_le_bytes()); // elements at table + 4
+            packet.extend_from_slice(&6i32.to_le_bytes()); // soffset: table 14 - vtable 8
+            packet.extend_from_slice(&4u32.to_le_bytes()); // the vector is the next thing written
+            packet.extend_from_slice(&(events.len() as u32).to_le_bytes());
+            for &(t, x, y, polarity) in events {
+                packet.extend_from_slice(&t.to_le_bytes());
+                packet.extend_from_slice(&x.to_le_bytes());
+                packet.extend_from_slice(&y.to_le_bytes());
+                packet.push(polarity as u8);
+                packet.extend_from_slice(&[0; 3]); // struct padding to the 8-byte alignment
+            }
+            packet
+        };
+
+        let mut file = MAGIC.to_vec();
+        file.extend_from_slice(&(header.len() as u32).to_le_bytes());
+        file.extend_from_slice(&header);
+        // Each packet: an 8-byte `PacketHeader`, then the size-prefixed FlatBuffer body.
+        for events in packets {
+            let packet = build(events);
+            file.extend_from_slice(&0i32.to_le_bytes()); // stream id
+            file.extend_from_slice(&((packet.len() + 4) as i32).to_le_bytes()); // body size
+            file.extend_from_slice(&(packet.len() as u32).to_le_bytes()); // FlatBuffer size prefix
+            file.extend_from_slice(&packet);
+        }
+        file
+    }
+
+    fn write_temporary(data: &[u8], tag: &str) -> PathBuf {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!(
+            "eventcv_aedat4_{}_{tag}.aedat4",
+            std::process::id()
+        ));
+        File::create(&path).unwrap().write_all(data).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_file_without_a_data_table_is_indexed_by_walking_its_packets() {
+        let events = [
+            (10i64, 1i16, 2i16, true),
+            (20, 3, 0, false),
+            (30, 7, 3, true),
+        ];
+        let path = write_temporary(&minimal_file(&events), "walk");
+        let source = open_aedat4_slice(&path, &LoadOptions::default()).unwrap();
+
+        assert_eq!(source.sensor_size(), (8, 4));
+        assert_eq!(source.n_events(), 3);
+        assert_eq!(source.time_span(), (10, 30));
+        let stream = source.slice_index(0, 3).unwrap();
+        assert_eq!(stream.ts(), &[10, 20, 30]);
+        assert_eq!(stream.xs(), &[1, 3, 7]);
+        assert_eq!(stream.ps(), &[true, false, true]);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn a_truncated_file_errors_rather_than_reading_past_its_end() {
+        let full = minimal_file(&[(10, 1, 2, true), (20, 3, 0, false)]);
+        // Every prefix must fail cleanly — the point is that none of them panics.
+        for cut in [
+            4,
+            MAGIC.len(),
+            MAGIC.len() + 8,
+            full.len() - 40,
+            full.len() - 8,
+        ] {
+            let path = write_temporary(&full[..cut], "cut");
+            match open_aedat4_slice(&path, &LoadOptions::default()) {
+                Err(_) => {}
+                Ok(source) => {
+                    // A prefix that still parses must at least not invent events.
+                    let _ = source.slice_index(0, source.n_events()).unwrap();
+                }
+            }
+            std::fs::remove_file(&path).ok();
+        }
+    }
+
+    #[test]
+    fn a_file_that_is_not_aedat4_is_a_format_error() {
+        let path = write_temporary(b"#!AER-DAT2.0\r\nrubbish", "wrong");
+        match open_aedat4_slice(&path, &LoadOptions::default()) {
+            Err(IoError::Format(message)) => assert!(message.contains("AEDAT 4")),
+            other => panic!("expected a format error, got {:?}", other.map(|_| ())),
+        }
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_header_xml_is_scanned_for_stream_types_and_resolution() {
+        let info = "<node name=\"outInfo\"><node name=\"0\">\
+                    <attr key=\"typeIdentifier\" type=\"string\">EVTS</attr>\
+                    <node name=\"info\"><attr key=\"sizeX\" type=\"int\">640</attr>\
+                    <attr key=\"sizeY\" type=\"int\">480</attr></node></node>\
+                    <node name=\"1\"><attr key=\"typeIdentifier\" type=\"string\">FRME</attr></node>\
+                    <node name=\"2\"><attr key=\"typeIdentifier\" type=\"string\">TRIG</attr></node>\
+                    </node>";
+        let streams = parse_streams(info);
+        assert_eq!(streams.len(), 3); // `outInfo` and `info` are not stream nodes
+        assert_eq!(streams[0].id, 0);
+        assert_eq!(streams[0].kind, Kind::Events);
+        assert_eq!(streams[0].size, Some((640, 480)));
+        assert_eq!(streams[1].kind, Kind::Frames);
+        assert_eq!(streams[1].size, None);
+        assert_eq!(streams[2].kind, Kind::Other); // triggers are read past, not decoded
+    }
+
+    #[test]
+    fn unknown_compression_is_rejected_by_name() {
+        assert_eq!(Compression::from_header(0).unwrap(), Compression::None);
+        assert_eq!(Compression::from_header(2).unwrap(), Compression::Lz4);
+        assert_eq!(Compression::from_header(4).unwrap(), Compression::Zstd);
+        match Compression::from_header(9) {
+            Err(IoError::Unsupported(message)) => assert!(message.contains("compression")),
+            other => panic!("expected an unsupported-compression error, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn table_reads_are_bounds_checked() {
+        // A root offset past the end, a vtable past the end, and a vector claiming more
+        // elements than the buffer holds: all `None`, none a panic.
+        assert!(Table::root(&[0xFF, 0xFF, 0xFF, 0x7F]).is_none());
+        let table = Table::root(&[4, 0, 0, 0, 0xFF, 0xFF, 0xFF, 0x7F]).unwrap();
+        assert!(table.field(slot::ELEMENTS).is_none());
+        assert_eq!(table.i64(slot::ELEMENTS, -7), -7); // absent field falls back to the default
     }
 }
