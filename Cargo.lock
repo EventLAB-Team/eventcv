@@ -3829,8 +3829,8 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "wgpu",
- "zip 9.9.0",
- "zstd 0.14.5",
+ "zip 9.10.1",
+ "zstd 0.14.6",
 ]
 
 [[package]]
@@ -5558,9 +5558,9 @@ checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libfuzzer-sys"
@@ -5973,9 +5973,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.2"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "30d65c71f1ce40ab09135ce117d742b9f8a19ff91a41a8b57ed50bc2de59c427"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "log",
@@ -6164,9 +6164,9 @@ dependencies = [
 
 [[package]]
 name = "neuromorphic-drivers"
-version = "0.19.2"
+version = "0.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "98219e601e40c0e86a6c4e9b36b36f962a32558c1341b741f3c153932597c4b5"
+checksum = "f9dc8f6d0a187194a8bd82becf4c79d4161b578991694409d46c801d8d080598"
 dependencies = [
  "bincode",
  "libc",
@@ -9971,9 +9971,9 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.2"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f7702d3d4e86c25d85d951165f46c3ca888d603a63ed730268bec62f60d67312"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
@@ -9982,7 +9982,7 @@ dependencies = [
  "signal-hook-registry",
  "socket2 0.6.5",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -11638,6 +11638,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b39de7c7fe78858b0144c50c3fc000bab3be17d5e9b85b1053871693c7f7415"
 
 [[package]]
+name = "windows-link"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4e57b2aae53a240c62b65069a63eaf8d5fa747f5d0d8e670c5210a98847bce4"
+
+[[package]]
 name = "windows-numerics"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12943,9 +12949,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
 dependencies = [
  "constant_time_eq 0.6.1",
  "crc32fast",
@@ -12983,11 +12989,11 @@ dependencies = [
 
 [[package]]
 name = "zstd"
-version = "0.14.5"
+version = "0.14.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "465cb081cac3a28a84ef547702dba1fe0f4a9f22e4e57a0b675ceee028c2af80"
+checksum = "d25f36787002b70aac879a442581115c6e081666bcb8c3ed9e84ce39d7808e7f"
 dependencies = [
- "zstd-safe 8.4.0",
+ "zstd-safe 8.5.0",
 ]
 
 [[package]]
@@ -13002,18 +13008,18 @@ dependencies = [
 
 [[package]]
 name = "zstd-safe"
-version = "8.4.0"
+version = "8.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9b09bddd92c53b91833f4df03e0ea07e02d8367cfcd15a3b9acda94fc273f793"
+checksum = "0f95732a2aa71ff534f91aeeab9563307c63f6cf74e84c6dac899e6bcdec8fcc"
 dependencies = [
  "zstd-sys",
 ]
 
 [[package]]
 name = "zstd-sys"
-version = "2.2.0+zstd.1.6.0"
+version = "2.2.1+zstd.1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3f4089cda6dda4dc43c43dd9f8964140064fd2f752f3da46c3a483c3c175160"
+checksum = "f2942abde77c8e89708627091e1001f664c8f50e4979ca99d0d30a4ee5f40127"
 dependencies = [
  "cc",
  "pkg-config",
